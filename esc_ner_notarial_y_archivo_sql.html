@@ -1,0 +1,921 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>NotaríaScan SQL - Organización de Archivo Notarial</title>
+    
+    <!-- Configuración PWA para App Móvil (Android / iOS) -->
+    <meta name="theme-color" content="#0f172a">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="NotaríaScan">
+    <link id="pwa-manifest" rel="manifest" href="">
+    <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='20' fill='%232563eb'/><text x='50' y='65' font-size='50' text-anchor='middle' fill='white'>📄</text></svg>">
+
+    <!-- Tailwind CSS para diseño moderno y responsivo -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Fuente Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Iconos Lucide -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- SQL.js (SQLite compilado a WebAssembly para ejecutar SQL real en el navegador) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
+    <style>
+        body { font-family: 'Inter', sans-serif; -webkit-tap-highlight-color: transparent; }
+        /* Animación de escaneo sobre la cámara */
+        @keyframes scanline {
+            0% { top: 5%; opacity: 0.2; }
+            50% { top: 90%; opacity: 1; }
+            100% { top: 5%; opacity: 0.2; }
+        }
+        .scanner-line {
+            position: absolute;
+            left: 0;
+            width: 100%;
+            height: 3px;
+            background: linear-gradient(90deg, transparent, #3b82f6, #60a5fa, transparent);
+            box-shadow: 0 0 12px #3b82f6;
+            animation: scanline 2.5s infinite ease-in-out;
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col">
+
+    <!-- Notificación Toast -->
+    <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full px-4 sm:px-0 pointer-events-none"></div>
+
+    <!-- Barra de Navegación Superior -->
+    <header class="bg-slate-900 text-white shadow-lg sticky top-0 z-40">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+            <div class="flex items-center gap-3">
+                <div class="bg-blue-600 p-2 rounded-xl">
+                    <i data-lucide="file-scan" class="w-6 h-6 text-white"></i>
+                </div>
+                <div>
+                    <h1 class="font-bold text-lg leading-tight tracking-tight">NotaríaScan <span class="text-blue-400">SQL</span></h1>
+                    <p class="text-xs text-slate-400 hidden sm:block">App Web y Móvil • Archivo Notarial</p>
+                </div>
+            </div>
+            
+            <div class="flex items-center gap-2 sm:gap-3">
+                <!-- Botón de Instalación App Móvil (Aparece automáticamente cuando es instalable) -->
+                <button id="btn-install-pwa" onclick="installPWA()" class="hidden flex items-center gap-1.5 bg-blue-600 hover:bg-blue-500 text-white px-3 py-2 rounded-xl text-xs font-semibold transition shadow-md">
+                    <i data-lucide="smartphone" class="w-4 h-4"></i>
+                    <span>Instalar App</span>
+                </button>
+
+                <button onclick="openGithubModal()" class="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-2 rounded-xl text-sm font-medium transition border border-slate-700">
+                    <i data-lucide="github" class="w-4 h-4"></i>
+                    <span class="hidden sm:inline">Desplegar Web/App</span>
+                </button>
+                <div class="flex items-center gap-1.5 bg-emerald-950/80 border border-emerald-700/50 text-emerald-300 px-3 py-1.5 rounded-xl text-xs font-medium">
+                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                    <span id="db-status" class="hidden sm:inline">SQL Activo</span>
+                    <span class="sm:hidden">SQL</span>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Contenido Principal -->
+    <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+        
+        <!-- COLUMNA IZQUIERDA: Escáner / Cámara y Formulario de Extracción -->
+        <section class="lg:col-span-5 flex flex-col gap-6">
+            
+            <!-- Tarjeta de Captura -->
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+                <div class="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+                    <h2 class="font-semibold text-slate-800 flex items-center gap-2">
+                        <i data-lucide="camera" class="w-5 h-5 text-blue-600"></i>
+                        Captura de Documento
+                    </h2>
+                    <div class="flex bg-slate-200/70 p-1 rounded-xl text-xs font-medium">
+                        <button id="btn-mode-camera" onclick="switchMode('camera')" class="px-3 py-1.5 rounded-lg bg-white text-slate-900 shadow-sm transition">Cámara</button>
+                        <button id="btn-mode-upload" onclick="switchMode('upload')" class="px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition">Subir Foto</button>
+                    </div>
+                </div>
+
+                <div class="p-4">
+                    <!-- Vista de Cámara en Tiempo Real -->
+                    <div id="camera-container" class="relative bg-slate-900 rounded-xl overflow-hidden aspect-[4/3] flex items-center justify-center">
+                        <video id="video-feed" autoplay playsinline class="w-full h-full object-cover hidden"></video>
+                        <canvas id="capture-canvas" class="hidden"></canvas>
+                        <img id="captured-preview" class="w-full h-full object-contain hidden" alt="Vista previa del documento">
+                        
+                        <!-- Guía visual de encuadre -->
+                        <div id="camera-overlay" class="hidden absolute inset-4 border-2 border-dashed border-blue-400/70 rounded-lg pointer-events-none flex flex-col justify-between p-2">
+                            <div class="bg-slate-900/75 text-blue-200 text-[11px] px-2 py-1 rounded self-center backdrop-blur-sm text-center">
+                                Encuadra desde el nombre a lápiz superior hasta la fecha/hora inferior
+                            </div>
+                            <div class="scanner-line"></div>
+                        </div>
+
+                        <!-- Placeholder inicial antes de encender cámara -->
+                        <div id="camera-placeholder" class="text-center p-6 flex flex-col items-center">
+                            <div class="w-14 h-14 bg-slate-800 rounded-full flex items-center justify-center mb-3 text-blue-400">
+                                <i data-lucide="scan-line" class="w-7 h-7"></i>
+                            </div>
+                            <p class="text-slate-300 text-sm font-medium mb-1">Cámara lista para escanear</p>
+                            <p class="text-slate-400 text-xs max-w-xs mb-4">Enfoca la parte superior de la hoja notarial para extraer todos los datos automáticamente.</p>
+                            <button onclick="startCamera()" class="bg-blue-600 hover:bg-blue-500 text-white px-5 py-2.5 rounded-xl text-sm font-medium shadow-md transition flex items-center gap-2">
+                                <i data-lucide="video" class="w-4 h-4"></i>
+                                Activar Cámara
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Vista de Subida de Archivo -->
+                    <div id="upload-container" class="hidden">
+                        <label for="file-input" class="border-2 border-dashed border-slate-300 hover:border-blue-500 bg-slate-50 hover:bg-blue-50/30 rounded-xl p-8 flex flex-col items-center justify-center cursor-pointer transition aspect-[4/3]">
+                            <i data-lucide="upload-cloud" class="w-10 h-10 text-blue-500 mb-3"></i>
+                            <span class="text-sm font-medium text-slate-700 text-center">Toca para seleccionar foto o usar cámara nativa</span>
+                            <span class="text-xs text-slate-400 mt-1">Soporta JPG, PNG, WEBP</span>
+                            <input id="file-input" type="file" accept="image/*" capture="environment" class="hidden" onchange="handleFileUpload(event)">
+                        </label>
+                    </div>
+
+                    <!-- Controles de Acción de Cámara -->
+                    <div id="camera-controls" class="mt-4 flex flex-wrap gap-2 justify-center hidden">
+                        <button id="btn-snap" onclick="captureAndAnalyze()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 px-4 rounded-xl font-semibold text-sm shadow-sm transition flex items-center justify-center gap-2">
+                            <i data-lucide="aperture" class="w-5 h-5"></i>
+                            Capturar y Escanear Datos
+                        </button>
+                        <button id="btn-retake" onclick="resetCamera()" class="hidden bg-slate-200 hover:bg-slate-300 text-slate-800 py-3 px-4 rounded-xl font-medium text-sm transition flex items-center justify-center gap-2">
+                            <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+                            Nueva Captura
+                        </button>
+                    </div>
+
+                    <!-- Indicador de Procesamiento IA -->
+                    <div id="ai-loading" class="hidden mt-4 bg-blue-50 border border-blue-200 rounded-xl p-4 flex items-center gap-3">
+                        <div class="w-6 h-6 border-2 border-blue-600 border-t-transparent rounded-full animate-spin shrink-0"></div>
+                        <div>
+                            <p class="text-sm font-semibold text-blue-900">Analizando documento notarial...</p>
+                            <p class="text-xs text-blue-700">Leyendo escritura a lápiz, códigos y fecha/hora.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Tarjeta de Datos Extraídos (Verificación y Guardado SQL) -->
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5">
+                <div class="flex items-center justify-between mb-4">
+                    <h3 class="font-semibold text-slate-800 flex items-center gap-2">
+                        <i data-lucide="file-check-2" class="w-5 h-5 text-emerald-600"></i>
+                        Datos Extraídos del Documento
+                    </h3>
+                    <button onclick="clearForm()" class="text-xs text-slate-500 hover:text-slate-800 underline">Limpiar</button>
+                </div>
+
+                <form id="notary-form" onsubmit="saveToSQL(event)" class="space-y-4">
+                    <!-- Nombre escrito a lápiz -->
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                            Nombre Escrito a Lápiz (Arriba del Título)
+                        </label>
+                        <div class="relative">
+                            <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-amber-600">
+                                <i data-lucide="pencil" class="w-4 h-4"></i>
+                            </span>
+                            <input type="text" id="field-pencil-name" required placeholder="Ej. Juan Pérez / Carpeta A"
+                                class="w-full pl-9 pr-3 py-2.5 bg-amber-50/40 border border-amber-300/80 rounded-xl text-sm font-medium text-slate-900 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition">
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <!-- Número Notarial -->
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                                N° Trámite Notarial
+                            </label>
+                            <div class="relative">
+                                <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400">
+                                    <i data-lucide="hash" class="w-4 h-4"></i>
+                                </span>
+                                <input type="text" id="field-notary-number" required placeholder="Ej. 1002/2026"
+                                    class="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 focus:ring-2 focus:ring-blue-500 outline-none">
+                            </div>
+                        </div>
+
+                        <!-- Código de Seguridad -->
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                                Código de Seguridad
+                            </label>
+                            <div class="relative">
+                                <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400">
+                                    <i data-lucide="shield-check" class="w-4 h-4"></i>
+                                </span>
+                                <input type="text" id="field-security-code" required placeholder="Ej. JBrS4U62BRwU"
+                                    class="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono font-semibold text-slate-900 focus:ring-2 focus:ring-blue-500 outline-none">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Fecha y Hora de Abajo -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                                Fecha (Comparecencia)
+                            </label>
+                            <div class="relative">
+                                <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400">
+                                    <i data-lucide="calendar" class="w-4 h-4"></i>
+                                </span>
+                                <input type="text" id="field-date" required placeholder="Ej. 13/10/2026"
+                                    class="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 focus:ring-2 focus:ring-blue-500 outline-none">
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                                Hora (Comparecencia)
+                            </label>
+                            <div class="relative">
+                                <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400">
+                                    <i data-lucide="clock" class="w-4 h-4"></i>
+                                </span>
+                                <input type="text" id="field-time" required placeholder="Ej. 10:03"
+                                    class="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 focus:ring-2 focus:ring-blue-500 outline-none">
+                            </div>
+                        </div>
+                    </div>
+
+                    <button type="submit" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-3 px-4 rounded-xl shadow-sm transition flex items-center justify-center gap-2 mt-2">
+                        <i data-lucide="database" class="w-5 h-5"></i>
+                        Guardar
+                    </button>
+                </form>
+            </div>
+        </section>
+
+        <!-- COLUMNA DERECHA: Base de Datos SQL y Exportación -->
+        <section class="lg:col-span-7 flex flex-col gap-6">
+            
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex flex-col flex-1">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+                    <div>
+                        <h2 class="font-bold text-slate-800 text-lg flex items-center gap-2">
+                            <i data-lucide="hard-drive" class="w-5 h-5 text-blue-600"></i>
+                            Archivo Notarial (Tabla SQLite)
+                        </h2>
+                        <p class="text-xs text-slate-500">Tabla: <code class="bg-slate-100 px-1.5 py-0.5 rounded text-slate-700">documentos_notariales</code> • <span id="record-count" class="font-semibold text-blue-600">0 registros</span></p>
+                    </div>
+
+                    <!-- Botones de Exportación SQL / CSV -->
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button onclick="exportSQLScript()" class="bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium px-3 py-2 rounded-xl transition flex items-center gap-1.5 shadow-sm" title="Descargar script .SQL con CREATE TABLE e INSERTs">
+                            <i data-lucide="file-code" class="w-4 h-4 text-blue-400"></i>
+                            Exportar .SQL
+                        </button>
+                        <button onclick="exportSQLiteBinary()" class="bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-medium px-3 py-2 rounded-xl transition flex items-center gap-1.5" title="Descargar archivo binario SQLite">
+                            <i data-lucide="download" class="w-4 h-4"></i>
+                            .SQLite
+                        </button>
+                        <button onclick="exportCSV()" class="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-medium px-3 py-2 rounded-xl transition flex items-center gap-1.5" title="Descargar Excel / CSV">
+                            <i data-lucide="table" class="w-4 h-4"></i>
+                            CSV
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Buscador y Consola SQL Rápida -->
+                <div class="my-4 flex flex-col sm:flex-row gap-3">
+                    <div class="relative flex-1">
+                        <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400">
+                            <i data-lucide="search" class="w-4 h-4"></i>
+                        </span>
+                        <input type="text" id="search-input" onkeyup="filterRecords()" placeholder="Buscar por nombre a lápiz, N° notarial o código..."
+                            class="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                    </div>
+                    <button onclick="toggleSqlConsole()" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 transition">
+                        <i data-lucide="terminal" class="w-4 h-4"></i>
+                        Consola SQL
+                    </button>
+                </div>
+
+                <!-- Consola SQL Desplegable -->
+                <div id="sql-console-box" class="hidden mb-4 bg-slate-900 rounded-xl p-3 text-slate-200">
+                    <div class="flex items-center justify-between mb-2">
+                        <span class="text-xs font-mono text-blue-400">Ejecutar Consulta SQL Directa</span>
+                        <button onclick="runCustomSQL()" class="bg-blue-600 hover:bg-blue-500 text-white text-xs px-3 py-1 rounded-lg font-medium">Ejecutar</button>
+                    </div>
+                    <textarea id="sql-query-input" rows="2" class="w-full bg-slate-950 text-emerald-400 font-mono text-xs p-2.5 rounded-lg border border-slate-800 focus:outline-none">SELECT * FROM documentos_notariales ORDER BY id DESC;</textarea>
+                </div>
+
+                <!-- Tabla Responsiva de Resultados -->
+                <div class="overflow-x-auto flex-1 border border-slate-200 rounded-xl">
+                    <table class="w-full text-left border-collapse">
+                        <thead>
+                            <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                                <th class="py-3 px-4">ID</th>
+                                <th class="py-3 px-4">Nombre (Lápiz)</th>
+                                <th class="py-3 px-4">N° Notarial</th>
+                                <th class="py-3 px-4">Cód. Seguridad</th>
+                                <th class="py-3 px-4">Fecha y Hora</th>
+                                <th class="py-3 px-4 text-right">Acciones</th>
+                            </tr>
+                        </thead>
+                        <tbody id="records-tbody" class="divide-y divide-slate-100 text-sm">
+                            <!-- Filas dinámicas generadas desde SQLite -->
+                        </tbody>
+                    </table>
+                    
+                    <!-- Estado Vacío -->
+                    <div id="empty-state" class="py-12 px-4 text-center">
+                        <div class="w-12 h-12 bg-slate-100 rounded-full flex items-center justify-center mx-auto mb-3 text-slate-400">
+                            <i data-lucide="folder-open" class="w-6 h-6"></i>
+                        </div>
+                        <p class="text-sm font-medium text-slate-600">Aún no hay documentos registrados</p>
+                        <p class="text-xs text-slate-400 mt-1">Escanea un documento con la cámara o sube una foto para comenzar.</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- MODAL: Guía de Despliegue Web y App Móvil -->
+    <div id="github-modal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden max-h-[90vh] flex flex-col">
+            <div class="p-5 bg-slate-900 text-white flex items-center justify-between">
+                <div class="flex items-center gap-2.5">
+                    <i data-lucide="smartphone" class="w-6 h-6 text-blue-400"></i>
+                    <h3 class="font-bold text-lg">Desplegar como Web y App Móvil</h3>
+                </div>
+                <button onclick="closeGithubModal()" class="text-slate-400 hover:text-white p-1 rounded-lg">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+            
+            <div class="p-6 overflow-y-auto space-y-5 text-sm text-slate-600">
+                <div class="bg-blue-50 border border-blue-200 rounded-xl p-3.5 text-blue-900 text-xs">
+                    <strong>¡Tecnología PWA incluida!</strong> Al subir este archivo a GitHub Pages (que incluye certificado HTTPS gratis), podrás abrir el enlace en tu celular e instalarlo como una aplicación nativa con icono en tu pantalla de inicio.
+                </div>
+                
+                <div class="space-y-4">
+                    <div class="flex gap-3">
+                        <span class="w-6 h-6 rounded-full bg-slate-900 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">1</span>
+                        <div>
+                            <h4 class="font-semibold text-slate-800">Descarga los archivos del proyecto</h4>
+                            <p class="text-xs mt-0.5 mb-2">Descarga el archivo principal <code class="bg-slate-100 px-1 rounded">index.html</code> y tu respaldo SQL:</p>
+                            <div class="flex flex-wrap gap-2">
+                                <button onclick="downloadAppHTML()" class="bg-slate-900 hover:bg-slate-800 text-white text-xs px-3 py-2 rounded-xl font-medium flex items-center gap-1.5">
+                                    <i data-lucide="code" class="w-4 h-4 text-blue-400"></i>
+                                    Descargar index.html
+                                </button>
+                                <button onclick="exportSQLScript()" class="bg-blue-600 hover:bg-blue-700 text-white text-xs px-3 py-2 rounded-xl font-medium flex items-center gap-1.5">
+                                    <i data-lucide="database" class="w-4 h-4"></i>
+                                    Descargar respaldo.sql
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="flex gap-3">
+                        <span class="w-6 h-6 rounded-full bg-slate-900 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">2</span>
+                        <div class="w-full">
+                            <h4 class="font-semibold text-slate-800">Súbelo a GitHub y activa GitHub Pages</h4>
+                            <p class="text-xs mt-0.5">Crea un repositorio en GitHub, sube <code class="bg-slate-100 px-1 rounded">index.html</code> y activa <strong>Settings &gt; Pages &gt; Branch: main</strong>. GitHub te dará un enlace público <code class="bg-slate-100 px-1 rounded">https://tu-usuario.github.io/tu-repo/</code>.</p>
+                        </div>
+                    </div>
+
+                    <div class="flex gap-3">
+                        <span class="w-6 h-6 rounded-full bg-emerald-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">3</span>
+                        <div class="w-full">
+                            <h4 class="font-semibold text-slate-800">Instálalo en tu Celular (Android o iPhone)</h4>
+                            <ul class="text-xs mt-1 space-y-1 list-disc pl-4">
+                                <li><strong>Android (Chrome):</strong> Abre tu enlace de GitHub Pages, toca los 3 puntos arriba a la derecha y selecciona <em>"Instalar aplicación"</em> o <em>"Agregar a pantalla principal"</em>.</li>
+                                <li><strong>iPhone (Safari):</strong> Abre el enlace, toca el botón <em>"Compartir"</em> (cuadro con flecha hacia arriba) y selecciona <em>"Agregar a inicio"</em>.</li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="p-4 bg-slate-50 border-t border-slate-200 flex justify-end">
+                <button onclick="closeGithubModal()" class="bg-slate-200 hover:bg-slate-300 text-slate-800 font-medium px-4 py-2 rounded-xl text-sm">Cerrar</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Script Principal -->
+    <script>
+        lucide.createIcons();
+
+        // Configurar Manifiesto PWA dinámico en un solo archivo
+        const manifestData = {
+            name: "NotaríaScan SQL",
+            short_name: "NotaríaScan",
+            description: "Escáner de documentos notariales con base de datos SQL",
+            start_url: "./",
+            display: "standalone",
+            background_color: "#f8fafc",
+            theme_color: "#0f172a",
+            icons: [{
+                src: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='20' fill='%232563eb'/><text x='50' y='65' font-size='50' text-anchor='middle' fill='white'>📄</text></svg>",
+                sizes: "192x192",
+                type: "image/svg+xml"
+            }]
+        };
+        const manifestBlob = new Blob([JSON.stringify(manifestData)], {type: 'application/json'});
+        document.getElementById('pwa-manifest').setAttribute('href', URL.createObjectURL(manifestBlob));
+
+        // Capturar evento de instalación PWA en Android/Chrome
+        let deferredPrompt;
+        window.addEventListener('beforeinstallprompt', (e) => {
+            e.preventDefault();
+            deferredPrompt = e;
+            document.getElementById('btn-install-pwa').classList.remove('hidden');
+        });
+
+        async function installPWA() {
+            if (!deferredPrompt) return;
+            deferredPrompt.prompt();
+            const { outcome } = await deferredPrompt.userChoice;
+            if (outcome === 'accepted') {
+                document.getElementById('btn-install-pwa').classList.add('hidden');
+            }
+            deferredPrompt = null;
+        }
+
+        // Variables globales
+        let db = null;
+        let videoStream = null;
+        let currentBase64Image = null;
+        const apiKey = ""; 
+
+        // ==========================================
+        // 1. INICIALIZACIÓN DE BASE DE DATOS SQL (SQLite)
+        // ==========================================
+        async function initDatabase() {
+            try {
+                const SQL = await initSqlJs({
+                    locateFile: file => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${file}`
+                });
+
+                const savedDbHex = localStorage.getItem('notaria_sqlite_db');
+                if (savedDbHex) {
+                    const u8 = new Uint8Array(savedDbHex.match(/.{1,2}/g).map(byte => parseInt(byte, 16)));
+                    db = new SQL.Database(u8);
+                } else {
+                    db = new SQL.Database();
+                    db.run(`
+                        CREATE TABLE IF NOT EXISTS documentos_notariales (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            nombre_lapiz TEXT NOT NULL,
+                            numero_notarial TEXT NOT NULL,
+                            codigo_seguridad TEXT NOT NULL,
+                            fecha_documento TEXT NOT NULL,
+                            hora_documento TEXT NOT NULL,
+                            fecha_registro DATETIME DEFAULT CURRENT_TIMESTAMP
+                        );
+                    `);
+                    persistDatabase();
+                }
+                renderTable();
+            } catch (err) {
+                console.error("Error inicializando SQL:", err);
+                showToast("Error al iniciar motor SQL", "error");
+            }
+        }
+
+        function persistDatabase() {
+            if (!db) return;
+            const binaryArray = db.export();
+            const hexString = Array.from(binaryArray).map(b => b.toString(16).padStart(2, '0')).join('');
+            localStorage.setItem('notaria_sqlite_db', hexString);
+        }
+
+        // ==========================================
+        // 2. CONTROL DE CÁMARA Y SUBIDA DE IMÁGENES
+        // ==========================================
+        function switchMode(mode) {
+            const btnCam = document.getElementById('btn-mode-camera');
+            const btnUp = document.getElementById('btn-mode-upload');
+            const camContainer = document.getElementById('camera-container');
+            const upContainer = document.getElementById('upload-container');
+            const camControls = document.getElementById('camera-controls');
+
+            if (mode === 'camera') {
+                btnCam.className = "px-3 py-1.5 rounded-lg bg-white text-slate-900 shadow-sm transition";
+                btnUp.className = "px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition";
+                camContainer.classList.remove('hidden');
+                upContainer.classList.add('hidden');
+                if (videoStream) camControls.classList.remove('hidden');
+            } else {
+                btnUp.className = "px-3 py-1.5 rounded-lg bg-white text-slate-900 shadow-sm transition";
+                btnCam.className = "px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition";
+                upContainer.classList.remove('hidden');
+                camContainer.classList.add('hidden');
+                camControls.classList.add('hidden');
+                stopCamera();
+            }
+        }
+
+        async function startCamera() {
+            try {
+                videoStream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+                    audio: false
+                });
+                const video = document.getElementById('video-feed');
+                video.srcObject = videoStream;
+                video.classList.remove('hidden');
+
+                document.getElementById('camera-placeholder').classList.add('hidden');
+                document.getElementById('captured-preview').classList.add('hidden');
+                document.getElementById('camera-overlay').classList.remove('hidden');
+                document.getElementById('camera-controls').classList.remove('hidden');
+                document.getElementById('btn-snap').classList.remove('hidden');
+                document.getElementById('btn-retake').classList.add('hidden');
+            } catch (err) {
+                showToast("No se pudo acceder a la cámara. Usa 'Subir Foto' o verifica permisos HTTPS.", "error");
+            }
+        }
+
+        function stopCamera() {
+            if (videoStream) {
+                videoStream.getTracks().forEach(track => track.stop());
+                videoStream = null;
+            }
+        }
+
+        function resetCamera() {
+            startCamera();
+        }
+
+        function captureAndAnalyze() {
+            const video = document.getElementById('video-feed');
+            const canvas = document.getElementById('capture-canvas');
+            const preview = document.getElementById('captured-preview');
+
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+            currentBase64Image = dataUrl.split(',')[1];
+
+            preview.src = dataUrl;
+            preview.classList.remove('hidden');
+            video.classList.add('hidden');
+            document.getElementById('camera-overlay').classList.add('hidden');
+            document.getElementById('btn-snap').classList.add('hidden');
+            document.getElementById('btn-retake').classList.remove('hidden');
+
+            stopCamera();
+            analyzeDocumentWithGemini(currentBase64Image, "image/jpeg");
+        }
+
+        function handleFileUpload(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                const dataUrl = e.target.result;
+                currentBase64Image = dataUrl.split(',')[1];
+                
+                switchMode('camera');
+                document.getElementById('camera-placeholder').classList.add('hidden');
+                document.getElementById('video-feed').classList.add('hidden');
+                document.getElementById('camera-overlay').classList.add('hidden');
+                
+                const preview = document.getElementById('captured-preview');
+                preview.src = dataUrl;
+                preview.classList.remove('hidden');
+                
+                document.getElementById('camera-controls').classList.remove('hidden');
+                document.getElementById('btn-snap').classList.add('hidden');
+                document.getElementById('btn-retake').classList.remove('hidden');
+
+                analyzeDocumentWithGemini(currentBase64Image, file.type || "image/jpeg");
+            };
+            reader.readAsDataURL(file);
+        }
+
+        // ==========================================
+        // 3. EXTRACCIÓN INTELIGENTE CON GEMINI VISION
+        // ==========================================
+        async function analyzeDocumentWithGemini(base64Data, mimeType) {
+            const loadingEl = document.getElementById('ai-loading');
+            loadingEl.classList.remove('hidden');
+
+            const prompt = `Analiza esta imagen de un documento notarial boliviano ("CERTIFICACIÓN DE FIRMAS Y RÚBRICAS").
+            Extrae exactamente los siguientes 5 datos en formato JSON:
+            1. "nombre_lapiz": El nombre, texto o anotación escrita a mano con lápiz o bolígrafo en el margen superior, justo ARRIBA del título "CERTIFICACIÓN DE FIRMAS Y RÚBRICAS". Si no hay nada escrito a mano, devuelve "Sin anotación".
+            2. "codigo_seguridad": El código alfanumérico que aparece después de "Código de seguridad:" (ejemplo: JBrS4U62BRwU).
+            3. "numero_notarial": El número que aparece después de "Corresponde el trámite notarial al N°" (ejemplo: 1002/2026).
+            4. "fecha_documento": La fecha de comparecencia que está en el párrafo inferior después de "a horas XX:XX del día..." en formato DD/MM/AAAA (ejemplo: 13/10/2026). No confundir con la fecha del documento privado anterior.
+            5. "hora_documento": La hora que aparece en el párrafo inferior después de "a horas" (ejemplo: 10:03).`;
+
+            const payload = {
+                contents: [{
+                    role: "user",
+                    parts: [
+                        { text: prompt },
+                        { inlineData: { mimeType: mimeType, data: base64Data } }
+                    ]
+                }],
+                generationConfig: {
+                    responseMimeType: "application/json",
+                    responseSchema: {
+                        type: "OBJECT",
+                        properties: {
+                            nombre_lapiz: { type: "STRING" },
+                            codigo_seguridad: { type: "STRING" },
+                            numero_notarial: { type: "STRING" },
+                            fecha_documento: { type: "STRING" },
+                            hora_documento: { type: "STRING" }
+                        },
+                        required: ["nombre_lapiz", "codigo_seguridad", "numero_notarial", "fecha_documento", "hora_documento"]
+                    }
+                }
+            };
+
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+            try {
+                const response = await fetchWithRetry(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                const result = await response.json();
+                const jsonText = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+
+                if (jsonText) {
+                    const data = JSON.parse(jsonText);
+                    document.getElementById('field-pencil-name').value = data.nombre_lapiz || '';
+                    document.getElementById('field-notary-number').value = data.numero_notarial || '';
+                    document.getElementById('field-security-code').value = data.codigo_seguridad || '';
+                    document.getElementById('field-date').value = data.fecha_documento || '';
+                    document.getElementById('field-time').value = data.hora_documento || '';
+                    
+                    showToast("¡Datos extraídos! Verifica y guarda en SQL.", "success");
+                } else {
+                    throw new Error("Respuesta vacía del modelo");
+                }
+            } catch (error) {
+                console.error("Error en extracción:", error);
+                showToast("No se pudieron leer todos los datos. Puedes llenarlos manualmente.", "warning");
+            } finally {
+                loadingEl.classList.add('hidden');
+            }
+        }
+
+        async function fetchWithRetry(url, options, maxRetries = 3) {
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const res = await fetch(url, options);
+                    if (res.ok) return res;
+                } catch (e) {
+                    if (i === maxRetries - 1) throw e;
+                }
+                await new Promise(r => setTimeout(r, Math.pow(2, i) * 1000));
+            }
+            throw new Error("Fallo de conexión tras varios intentos");
+        }
+
+        // ==========================================
+        // 4. OPERACIONES CRUD EN SQL (SQLite)
+        // ==========================================
+        function saveToSQL(event) {
+            event.preventDefault();
+            if (!db) return;
+
+            const nombreLapiz = document.getElementById('field-pencil-name').value.trim();
+            const numNotarial = document.getElementById('field-notary-number').value.trim();
+            const codSeguridad = document.getElementById('field-security-code').value.trim();
+            const fecha = document.getElementById('field-date').value.trim();
+            const hora = document.getElementById('field-time').value.trim();
+
+            try {
+                db.run(
+                    `INSERT INTO documentos_notariales (nombre_lapiz, numero_notarial, codigo_seguridad, fecha_documento, hora_documento) 
+                     VALUES (?, ?, ?, ?, ?)`,
+                    [nombreLapiz, numNotarial, codSeguridad, fecha, hora]
+                );
+                persistDatabase();
+                renderTable();
+                clearForm();
+                showToast("Registro guardado correctamente en SQL", "success");
+            } catch (err) {
+                console.error(err);
+                showToast("Error al guardar en la base de datos", "error");
+            }
+        }
+
+        function deleteRecord(id) {
+            if (!db) return;
+            db.run("DELETE FROM documentos_notariales WHERE id = ?", [id]);
+            persistDatabase();
+            renderTable();
+            showToast(`Registro #${id} eliminado`, "info");
+        }
+
+        function clearForm() {
+            document.getElementById('notary-form').reset();
+        }
+
+        function renderTable(customResults = null) {
+            if (!db) return;
+            const tbody = document.getElementById('records-tbody');
+            const emptyState = document.getElementById('empty-state');
+            const countLabel = document.getElementById('record-count');
+
+            let rows = [];
+            if (customResults) {
+                rows = customResults;
+            } else {
+                const res = db.exec("SELECT id, nombre_lapiz, numero_notarial, codigo_seguridad, fecha_documento, hora_documento FROM documentos_notariales ORDER BY id DESC");
+                if (res.length > 0) {
+                    rows = res[0].values;
+                }
+            }
+
+            countLabel.textContent = `${rows.length} registro${rows.length === 1 ? '' : 's'}`;
+            tbody.innerHTML = '';
+
+            if (rows.length === 0) {
+                emptyState.classList.remove('hidden');
+                return;
+            }
+
+            emptyState.classList.add('hidden');
+            rows.forEach(row => {
+                const [id, nombreLapiz, numNotarial, codSeguridad, fecha, hora] = row;
+                const tr = document.createElement('tr');
+                tr.className = "hover:bg-slate-50/80 transition";
+                tr.innerHTML = `
+                    <td class="py-3 px-4 font-mono text-xs text-slate-400">#${id}</td>
+                    <td class="py-3 px-4 font-medium text-slate-900">
+                        <span class="inline-flex items-center gap-1.5 bg-amber-50 text-amber-900 border border-amber-200/80 px-2.5 py-0.5 rounded-lg text-xs font-semibold">
+                            ${escapeHTML(nombreLapiz)}
+                        </span>
+                    </td>
+                    <td class="py-3 px-4 font-semibold text-blue-700">${escapeHTML(numNotarial)}</td>
+                    <td class="py-3 px-4 font-mono text-xs text-slate-600">${escapeHTML(codSeguridad)}</td>
+                    <td class="py-3 px-4 text-xs text-slate-600">
+                        <div class="font-medium text-slate-800">${escapeHTML(fecha)}</div>
+                        <div class="text-slate-400">${escapeHTML(hora)} hrs</div>
+                    </td>
+                    <td class="py-3 px-4 text-right">
+                        <button onclick="deleteRecord(${id})" class="text-slate-400 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50 transition" title="Eliminar registro">
+                            <i data-lucide="trash-2" class="w-4 h-4"></i>
+                        </button>
+                    </td>
+                `;
+                tbody.appendChild(tr);
+            });
+            lucide.createIcons();
+        }
+
+        function filterRecords() {
+            const term = document.getElementById('search-input').value.trim().toLowerCase();
+            if (!term) {
+                renderTable();
+                return;
+            }
+            const res = db.exec(
+                `SELECT id, nombre_lapiz, numero_notarial, codigo_seguridad, fecha_documento, hora_documento 
+                 FROM documentos_notariales 
+                 WHERE LOWER(nombre_lapiz) LIKE ? OR LOWER(numero_notarial) LIKE ? OR LOWER(codigo_seguridad) LIKE ? OR fecha_documento LIKE ?
+                 ORDER BY id DESC`,
+                [`%${term}%`, `%${term}%`, `%${term}%`, `%${term}%`]
+            );
+            renderTable(res.length > 0 ? res[0].values : []);
+        }
+
+        function toggleSqlConsole() {
+            document.getElementById('sql-console-box').classList.toggle('hidden');
+        }
+
+        function runCustomSQL() {
+            const query = document.getElementById('sql-query-input').value.trim();
+            if (!query) return;
+            try {
+                const res = db.exec(query);
+                persistDatabase();
+                if (res.length > 0 && res[0].columns.length >= 6) {
+                    renderTable(res[0].values);
+                } else {
+                    renderTable();
+                }
+                showToast("Consulta SQL ejecutada con éxito", "success");
+            } catch (err) {
+                showToast(`Error SQL: ${err.message}`, "error");
+            }
+        }
+
+        // ==========================================
+        // 5. EXPORTACIÓN DE BASE DE DATOS Y GITHUB
+        // ==========================================
+        function exportSQLScript() {
+            if (!db) return;
+            const res = db.exec("SELECT id, nombre_lapiz, numero_notarial, codigo_seguridad, fecha_documento, hora_documento, fecha_registro FROM documentos_notariales ORDER BY id ASC");
+            
+            let sqlContent = `-- Base de Datos de Archivo Notarial\n`;
+            sqlContent += `-- Generado el: ${new Date().toLocaleString()}\n\n`;
+            sqlContent += `CREATE TABLE IF NOT EXISTS documentos_notariales (\n`;
+            sqlContent += `    id INTEGER PRIMARY KEY AUTOINCREMENT,\n`;
+            sqlContent += `    nombre_lapiz VARCHAR(255) NOT NULL,\n`;
+            sqlContent += `    numero_notarial VARCHAR(100) NOT NULL,\n`;
+            sqlContent += `    codigo_seguridad VARCHAR(100) NOT NULL,\n`;
+            sqlContent += `    fecha_documento VARCHAR(50) NOT NULL,\n`;
+            sqlContent += `    hora_documento VARCHAR(50) NOT NULL,\n`;
+            sqlContent += `    fecha_registro TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n`;
+            sqlContent += `);\n\n`;
+
+            if (res.length > 0) {
+                res[0].values.forEach(row => {
+                    const vals = row.map(v => v === null ? 'NULL' : `'${String(v).replace(/'/g, "''")}'`);
+                    sqlContent += `INSERT INTO documentos_notariales (id, nombre_lapiz, numero_notarial, codigo_seguridad, fecha_documento, hora_documento, fecha_registro) VALUES (${vals.join(', ')});\n`;
+                });
+            }
+
+            downloadFile(sqlContent, 'respaldo_notaria.sql', 'application/sql');
+            showToast("Archivo .SQL descargado", "success");
+        }
+
+        function exportSQLiteBinary() {
+            if (!db) return;
+            const binaryArray = db.export();
+            const blob = new Blob([binaryArray], { type: 'application/x-sqlite3' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'archivo_notarial.sqlite';
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast("Base de datos .SQLite descargada", "success");
+        }
+
+        function exportCSV() {
+            if (!db) return;
+            const res = db.exec("SELECT id, nombre_lapiz, numero_notarial, codigo_seguridad, fecha_documento, hora_documento, fecha_registro FROM documentos_notariales ORDER BY id ASC");
+            let csv = "ID,Nombre_Lapiz,Numero_Notarial,Codigo_Seguridad,Fecha,Hora,Fecha_Registro\n";
+            
+            if (res.length > 0) {
+                res[0].values.forEach(row => {
+                    csv += row.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',') + "\n";
+                });
+            }
+            downloadFile(csv, 'archivo_notarial.csv', 'text/csv;charset=utf-8;');
+            showToast("Archivo CSV descargado", "success");
+        }
+
+        function downloadAppHTML() {
+            const htmlContent = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
+            downloadFile(htmlContent, 'index.html', 'text/html;charset=utf-8;');
+            showToast("Código fuente index.html descargado", "success");
+        }
+
+        function downloadFile(content, filename, mimeType) {
+            const blob = new Blob([content], { type: mimeType });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            a.click();
+            URL.revokeObjectURL(url);
+        }
+
+        function openGithubModal() {
+            document.getElementById('github-modal').classList.remove('hidden');
+        }
+
+        function closeGithubModal() {
+            document.getElementById('github-modal').classList.add('hidden');
+        }
+
+        function escapeHTML(str) {
+            return String(str).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+        }
+
+        function showToast(message, type = "info") {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            const colors = {
+                success: "bg-emerald-900 text-emerald-100 border-emerald-700",
+                error: "bg-red-900 text-red-100 border-red-700",
+                warning: "bg-amber-900 text-amber-100 border-amber-700",
+                info: "bg-slate-800 text-slate-100 border-slate-700"
+            };
+            toast.className = `${colors[type]} border px-4 py-3 rounded-xl shadow-lg text-xs font-medium flex items-center justify-between gap-3 pointer-events-auto transition-all duration-300`;
+            toast.innerHTML = `<span>${message}</span>`;
+            container.appendChild(toast);
+            setTimeout(() => {
+                toast.style.opacity = '0';
+                setTimeout(() => toast.remove(), 300);
+            }, 3500);
+        }
+
+        window.onload = initDatabase;
+    </script>
+</body>
+</html>
